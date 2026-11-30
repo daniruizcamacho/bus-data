@@ -1,0 +1,57 @@
+name: Publish bus data
+
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Generate and publish city JSON
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run generator tests
+        run: python3 -m unittest discover -s . -v
+
+      - name: Download CTAN GTFS
+        run: curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gtfs.zip" https://api.ctan.es/v1/datos/UNIFICADO/gtfs.zip
+
+      - name: Generate city JSON
+        run: python3 -I generate.py "$RUNNER_TEMP/gtfs.zip" "$RUNNER_TEMP/out" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to gh-pages
+        env:
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          site="$RUNNER_TEMP/site"
+          if git ls-remote --exit-code --heads "$REPO_URL" gh-pages >/dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages "$REPO_URL" "$site"
+          else
+            git init --quiet -b gh-pages "$site"
+            git -C "$site" remote add origin "$REPO_URL"
+          fi
+          find "$site" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp "$RUNNER_TEMP"/out/*.json "$site"/
+          touch "$site/.nojekyll"
+          if [ -f CNAME ]; then cp CNAME "$site/CNAME"; fi
+          date -u +%Y-%m-%dT%H:%M:%SZ > "$site/generated-at.txt"
+          cd "$site"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --all
+          git commit --quiet -m "Publish bus data $(cat generated-at.txt)"
+          git push --quiet origin gh-pages

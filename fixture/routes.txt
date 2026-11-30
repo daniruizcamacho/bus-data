@@ -1,0 +1,4 @@
+route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color
+2_2,CMTBC,"M-010","Cádiz-San Fernando",3,ff0000,FFFFFF
+2_3,CMTBC,"M-011","Cádiz-Camposoto",3,,
+1_5,CTMAS,"M-100","Sevilla-Dos Hermanas",3,009900,FFFFFF

@@ -1,0 +1,87 @@
+# bus-data file format
+
+This page describes version 1. The generator writes one file per city, named `<city>.json`, where `<city>` is an `APP_ENV` value from `app.config.js`. Each file is compact UTF-8 JSON, with no spaces or line breaks between tokens.
+
+## Top-level keys
+
+| Key | Type | Content |
+|---|---|---|
+| `version` | number | The schema version, `1`. |
+| `city` | string | The `APP_ENV` city id, for example `cadiz`. |
+| `agency` | string | The GTFS `agency_id`, for example `CMTBC`. |
+| `timezone` | string | The agency time zone. Every city uses `Europe/Madrid`. |
+| `routes` | array | One row per line of the agency. |
+| `stops` | array | One row per stop that at least one trip serves. |
+| `services` | array | One row per service calendar. |
+| `patterns` | array | One row per distinct stop sequence and running time. |
+| `trips` | array | One row per trip. |
+| `shapes` | array | One encoded polyline per distinct route shape. |
+
+Each row is an array, not an object, to keep the files small. A row points at a row of another table by its zero-based index in that table.
+
+## Ids match the CTAN API
+
+The `id` of a route or a stop is the GTFS id without the consortium prefix. GTFS route `2_3` becomes `"3"`, the `idLinea` that `/Consorcios/2/lineas` returns for M-011. GTFS stop `2_232` becomes `"232"`, the `idParada` of Plaza De España.
+
+## Rows
+
+### `routes`
+
+`[id, shortName, longName, color, textColor]`
+
+- `shortName` and `longName` are the GTFS `route_short_name` and `route_long_name`, unchanged.
+- `color` and `textColor` are `"#RRGGBB"` in upper case. Each one is `null` when the feed has no valid color.
+
+### `stops`
+
+`[id, name, lat, lon]`
+
+- `lat` and `lon` are degrees rounded to 5 decimals, about 1 m. Both are `null` when the feed has no coordinates for the stop.
+
+### `services`
+
+`[weekdays, startDate, endDate, addedDates, removedDates]`
+
+- `weekdays` has 7 characters, Monday first. A `"1"` means that the service runs on that weekday, so `"1111100"` is Monday to Friday.
+- `startDate` and `endDate` are the first and the last date of the calendar, as `YYYYMMDD` numbers such as `20261208`.
+- `addedDates` and `removedDates` are the sorted `YYYYMMDD` dates from `calendar_dates.txt`.
+- A service that exists only in `calendar_dates.txt` has `weekdays` `"0000000"`, and `null` for both `startDate` and `endDate`.
+
+To decide whether a service runs on a date, apply these rules in order:
+
+1. If the date is in `removedDates`, the service does not run.
+2. If the date is in `addedDates`, the service runs.
+3. In all other cases, the service runs when its `weekdays` flag for that date is `"1"` and the date is between `startDate` and `endDate`, both included.
+
+### `patterns`
+
+`[route, directionId, shape, stops, offsets, arrivalOnly]`
+
+- `route` is an index in `routes`.
+- `directionId` is the GTFS `direction_id`, `0` or `1`, or `null`.
+- `shape` is an index in `shapes`, or `null` when the feed has no shape for these trips.
+- `stops` holds indexes in `stops`, in travel order. The last entry is the destination.
+- `offsets` holds the minutes from the first stop to each stop. It has the same length as `stops`, and its first value is `0`.
+- `arrivalOnly` holds the positions in this pattern's `stops` array where nobody can board. It always holds the last position. It also holds every stop that GTFS marks with `pickup_type` 1.
+
+### `trips`
+
+`[pattern, service, start]`
+
+- `pattern` is an index in `patterns`, and `service` is an index in `services`.
+- `start` is the departure time from the first stop, in minutes since the start of the service day. A value of 1440 or more is after midnight, so `1450` is 00:10 on the next calendar date.
+
+The rows are sorted by `pattern`, then by `start`.
+
+### `shapes`
+
+Each entry is a [Google encoded polyline](https://developers.google.com/maps/documentation/utilities/polylinealgorithm) with 5 decimals of precision. The generator simplifies each GTFS shape with the Douglas-Peucker algorithm and a 5 m tolerance before it encodes the shape. Identical shapes appear once.
+
+## Departures cross midnight
+
+A trip departs from position `i` of its pattern at `start + offsets[i]` minutes after the start of its service day, unless `i` is in `arrivalOnly`. For a service that runs on date D, minutes past 1440 fall on date D + 1. The departures on date D therefore include trips of the services that run on D - 1. `next_departures` in `reader.py` is the reference implementation. It reads the services of D - 1, D, and D + 1.
+
+## Limits
+
+- GTFS counts service-day minutes from 12 hours before noon. On the two days a year when the clocks change, departures before 03:00 can be one hour off.
+- The files apply `calendar.txt` and `calendar_dates.txt` as the feed has them. CTAN marks only some public holidays in the feed, and the generator adds none.

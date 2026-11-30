@@ -1,0 +1,3 @@
+agency_id, agency_name,agency_url,agency_timezone
+CMTBC,Bahía de Cádiz,https://example.org,Europe/Madrid
+CTMAS,Área de Sevilla,https://example.org,Europe/Madrid

@@ -1,0 +1,5 @@
+route_id,service_id,trip_id,trip_headsign,direction_id,shape_id
+2_2,2_LAB,2_T0800,,0,2_2_I
+2_2,2_LAB,2_T2350,,0,2_2_I
+2_3,2_FEST,2_T1000,,1,2_3_MISSING
+1_5,1_LAB,1_T0900,,0,1_5_I

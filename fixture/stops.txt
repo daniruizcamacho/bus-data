@@ -1,0 +1,7 @@
+stop_id,stop_name,stop_lat,stop_lon
+2_1,"Plaza De España",36.533251,-6.293281
+2_2,"Oasis " Viveros " (V)",36.52,-6.28
+2_3,"Los Mochos,1",36.51,-6.27
+2_4,"Sin Coordenadas",,
+1_1,"Prado De San Sebastián",37.38,-5.98
+1_2,"Dos Hermanas",37.28,-5.92
