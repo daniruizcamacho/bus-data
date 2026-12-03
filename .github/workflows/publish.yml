@@ -46,6 +46,7 @@ jobs:
           fi
           find "$site" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp "$RUNNER_TEMP"/out/*.json "$site"/
+          cp -R site/. "$site"/
           touch "$site/.nojekyll"
           if [ -f CNAME ]; then cp CNAME "$site/CNAME"; fi
           date -u +%Y-%m-%dT%H:%M:%SZ > "$site/generated-at.txt"

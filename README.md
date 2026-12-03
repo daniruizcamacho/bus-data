@@ -58,9 +58,25 @@ The tests build a GTFS zip from the hand-written rows in `fixture/`.
 
 1. It runs the tests and downloads the feed.
 2. It generates the nine files.
-3. It commits them, with `generated-at.txt`, to the `gh-pages` branch, which GitHub Pages serves.
+3. It commits them, with `generated-at.txt` and the contents of `site/`, to the `gh-pages` branch, which GitHub Pages serves.
 
 If a step fails, nothing is published and the previous files stay online. The commit of `generated-at.txt` each night keeps the repository active, so GitHub does not disable the scheduled workflow.
+
+## Shared links
+
+The bus app shares a line or a stop as a link such as `https://bus-api.infoceanic.es/open?city=cadiz&line=2`. The files in `site/` make that link work.
+
+- `site/.well-known/assetlinks.json` lets Android open `/open` links in the app `com.infoceanic.app` without a browser.
+- `site/open.html` is the page a browser shows when the app does not open the link. On Android, **Abrir en la app** opens the app if it is installed, or Google Play if it is not. **Descargar en Google Play** opens the store listing.
+
+Android trusts `assetlinks.json` only when it holds the SHA-256 fingerprint of the key that signs the app on Google Play. To add the fingerprint, do these steps.
+
+1. In Play Console, open the app `com.infoceanic.app`.
+2. Go to **Test and release** > **Setup** > **App signing**.
+3. Under **App signing key certificate**, copy the **SHA-256 certificate fingerprint**.
+4. Replace `REPLACE_WITH_PLAY_APP_SIGNING_KEY_SHA256` in `site/.well-known/assetlinks.json` with it.
+
+To open links in builds installed from EAS instead of Google Play, also add the fingerprint of the upload key. `eas credentials --platform android` prints it.
 
 ## Source
 
