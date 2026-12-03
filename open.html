@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="text-scale" content="scale">
+  <meta name="color-scheme" content="light">
+  <meta name="robots" content="noindex">
+  <title>Horarios de autobús en Andalucía</title>
+  <meta name="description" content="Abre esta línea o parada en la app de horarios de autobús de Andalucía.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:title" content="Horarios de autobús en Andalucía">
+  <meta property="og:description" content="Abre esta línea o parada en la app de horarios de autobús de Andalucía.">
+  <style>
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, sans-serif;
+      line-height: 1.5;
+      color: #1f2933;
+      background: #f4f6fa;
+    }
+    main {
+      max-width: 26rem;
+      margin: 1.5rem;
+      padding: 2rem 1.5rem;
+      border-radius: 1rem;
+      background: #ffffff;
+      text-align: center;
+    }
+    h1 {
+      margin: 0 0 0.75rem;
+      font-size: 1.5rem;
+      line-height: 1.25;
+    }
+    p {
+      margin: 0 0 1.5rem;
+      color: #52606d;
+    }
+    .actions {
+      display: grid;
+      gap: 0.75rem;
+    }
+    .button {
+      display: block;
+      padding: 0.875rem 1.25rem;
+      border: 2px solid #0f62fe;
+      border-radius: 999px;
+      font-weight: 600;
+      text-decoration: none;
+      color: #0f62fe;
+    }
+    .button.primary {
+      color: #ffffff;
+      background: #0f62fe;
+    }
+    .button[hidden] {
+      display: none;
+    }
+    .button:focus-visible {
+      outline: 3px solid #1f2933;
+      outline-offset: 3px;
+    }
+    .note {
+      margin: 1.5rem 0 0;
+      font-size: 0.875rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Este enlace se abre en la app</h1>
+    <p>Horarios, paradas y próximas salidas de los autobuses de los consorcios de transporte de Andalucía.</p>
+    <div class="actions">
+      <a id="open-app" class="button primary" href="#" hidden>Abrir en la app</a>
+      <a id="get-app" class="button" href="https://play.google.com/store/apps/details?id=com.infoceanic.app&amp;referrer=utm_source%3Dshare_link%26utm_medium%3Dlink">Descargar en Google Play</a>
+    </div>
+    <p class="note">La app es gratis y está disponible para Android.</p>
+  </main>
+  <script>
+    if (/android/i.test(navigator.userAgent)) {
+      const storeUrl = document.getElementById('get-app').href;
+      const openApp = document.getElementById('open-app');
+      openApp.href = `intent://open${location.search}#Intent;scheme=busandalucia;package=com.infoceanic.app;S.browser_fallback_url=${encodeURIComponent(storeUrl)};end`;
+      openApp.hidden = false;
+    }
+  </script>
+</body>
+</html>
