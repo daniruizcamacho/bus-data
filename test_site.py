@@ -21,6 +21,11 @@ class SiteTest(unittest.TestCase):
         self.assertIn(f"scheme=busandalucia;package={APP_PACKAGE};", page)
         self.assertIn(f"https://play.google.com/store/apps/details?id={APP_PACKAGE}", page)
 
+    def test_fallback_page_puts_the_shared_target_in_the_play_referrer(self):
+        page = (SITE / "open.html").read_text(encoding="utf-8")
+        self.assertIn("['city', 'line', 'stop']", page)
+        self.assertIn("&referrer=${encodeURIComponent(referrer.toString())}", page)
+
 
 if __name__ == "__main__":
     unittest.main()
