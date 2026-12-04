@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -5,8 +7,8 @@ import zipfile
 from datetime import date, datetime
 from pathlib import Path
 
-from generate import FeedError, generate
-from reader import decode_polyline, next_departures
+from generate import CTAN_API, FeedError, Stop, Town, generate, resolve_stop_towns
+from reader import decode_polyline, next_departures, stop_town
 
 FIXTURE = Path(__file__).parent / "fixture"
 FIXTURE_CITIES = {"cadiz": "CMTBC", "seville": "CTMAS"}
@@ -20,9 +22,44 @@ def zip_fixture(zip_path: Path, reverse_rows: bool = False) -> Path:
     return zip_path
 
 
+def town_record(stop_id: str, town_id: str, name: str, municipality: str, zone: str) -> dict:
+    return {"idParada": stop_id, "idNucleo": town_id, "nucleo": name, "municipio": municipality, "idZona": zone}
+
+
+def fake_ctan(responses: dict):
+    def fetch(url: str):
+        response = responses[url.removeprefix(f"{CTAN_API}/")]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    return fetch
+
+
+FIXTURE_TOWNS = {
+    "2/paradas": {
+        "paradas": [
+            town_record("1", "1", "Cádiz", "Cádiz", "A"),
+            town_record("3", "9", "Camposoto", "San Fernando", "--"),
+        ]
+    },
+    "2/paradas/2": town_record("2", "20", "Puerto Real", "Puerto Real", "E"),
+    "2/paradas/3": None,
+    "2/paradas/4": FeedError("CTAN is down"),
+    "1/paradas": {"paradas": [town_record("1", "50", "Sevilla", "Sevilla", "A")]},
+    "1/paradas/2": town_record("2", "50", "Sevilla", "Sevilla", "A"),
+}
+
+
+def fixture_towns(city: str, stops: list[Stop]) -> dict:
+    consortium = {"cadiz": 2, "seville": 1}[city]
+    return resolve_stop_towns(consortium, stops, fake_ctan(FIXTURE_TOWNS))
+
+
 def generate_fixture(directory: Path, cities: dict = FIXTURE_CITIES, reverse_rows: bool = False) -> Path:
     out_dir = directory / "out"
-    generate(zip_fixture(directory / "gtfs.zip", reverse_rows), out_dir, cities)
+    with contextlib.redirect_stderr(io.StringIO()):
+        generate(zip_fixture(directory / "gtfs.zip", reverse_rows), out_dir, cities, resolve_towns=fixture_towns)
     return out_dir
 
 
@@ -80,12 +117,23 @@ class BusDataTest(unittest.TestCase):
         self.assertEqual(
             self.cadiz["stops"],
             [
-                ["1", "Plaza De España", 36.53325, -6.29328],
-                ["2", 'Oasis " Viveros " (V)', 36.52, -6.28],
-                ["3", "Los Mochos,1", 36.51, -6.27],
-                ["4", "Sin Coordenadas", None, None],
+                ["1", "Plaza De España", 36.53325, -6.29328, 0],
+                ["2", 'Oasis " Viveros " (V)', 36.52, -6.28, 1],
+                ["3", "Los Mochos,1", 36.51, -6.27, None],
+                ["4", "Sin Coordenadas", None, None, None],
             ],
         )
+
+    def test_towns_hold_each_town_once_sorted_by_id(self):
+        self.assertEqual(self.cadiz["towns"], [["1", "Cádiz", "Cádiz", "A"], ["20", "Puerto Real", "Puerto Real", "E"]])
+
+    def test_reader_gives_the_town_of_a_stop_and_none_when_unknown(self):
+        self.assertEqual(stop_town(self.cadiz, "2"), Town("20", "Puerto Real", "Puerto Real", "E"))
+        self.assertIsNone(stop_town(self.cadiz, "3"))
+
+    def test_reader_accepts_a_file_without_towns(self):
+        old_file = {"stops": [["1", "Plaza De España", 36.53325, -6.29328]]}
+        self.assertIsNone(stop_town(old_file, "1"))
 
     def test_shapes_drop_collinear_points_and_keep_corners(self):
         shapes_by_route = {
@@ -114,3 +162,75 @@ class BusDataTest(unittest.TestCase):
             with self.assertRaises(FeedError):
                 generate_fixture(Path(directory), {"cadiz": "NOT_IN_FEED"})
             self.assertFalse((Path(directory) / "out").exists())
+
+
+def stop_at(stop_id: str, lat: float, lon: float) -> Stop:
+    return Stop(f"2_{stop_id}", f"Stop {stop_id}", lat, lon)
+
+
+class ResolveStopTownsTest(unittest.TestCase):
+    CADIZ = Town("1", "Cádiz", "Cádiz", "A")
+    PUERTO_REAL = Town("20", "Puerto Real", "Puerto Real", "E")
+
+    def resolve(self, stops: list[Stop], responses: dict) -> dict:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return resolve_stop_towns(2, stops, fake_ctan({"2/paradas": {"paradas": []}, **responses}))
+
+    def test_a_listed_stop_takes_the_town_of_the_list(self):
+        resolved = self.resolve(
+            [stop_at("1", 36.5, -6.2)], {"2/paradas": {"paradas": [town_record("1", "1", "Cádiz", "Cádiz", "A")]}}
+        )
+        self.assertEqual(resolved["2_1"], (self.CADIZ, "listed"))
+
+    def test_an_unlisted_stop_asks_ctan_for_the_stop(self):
+        resolved = self.resolve([stop_at("2", 36.5, -6.2)], {"2/paradas/2": town_record("2", "20", "Puerto Real", "Puerto Real", "E")})
+        self.assertEqual(resolved["2_2"], (self.PUERTO_REAL, "stop"))
+
+    def test_a_town_with_a_placeholder_zone_or_no_municipality_does_not_count(self):
+        listed = [town_record("1", "1", "Cádiz", "Cádiz", "--"), town_record("2", "1", "Cádiz", " ", "A")]
+        resolved = self.resolve(
+            [stop_at("1", 36.5, -6.2), stop_at("2", 36.6, -6.2)],
+            {"2/paradas": {"paradas": listed}, "2/paradas/1": None, "2/paradas/2": None},
+        )
+        self.assertEqual({stop_town.source for stop_town in resolved.values()}, {"none"})
+
+    def test_a_stop_ctan_does_not_know_takes_the_town_of_a_listed_stop_within_300_meters(self):
+        listed = {"2/paradas": {"paradas": [town_record("1", "1", "Cádiz", "Cádiz", "A")]}}
+        resolved = self.resolve(
+            [stop_at("1", 36.5, -6.2), stop_at("2", 36.5025, -6.2), stop_at("3", 36.504, -6.2)],
+            {**listed, "2/paradas/2": None, "2/paradas/3": None},
+        )
+        self.assertEqual(resolved["2_2"], (self.CADIZ, "nearby"))
+        self.assertEqual(resolved["2_3"], (None, "none"))
+
+    def test_a_failed_request_falls_back_to_the_nearby_town_and_warns(self):
+        listed = {"2/paradas": {"paradas": [town_record("1", "1", "Cádiz", "Cádiz", "A")]}}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            resolved = resolve_stop_towns(
+                2,
+                [stop_at("1", 36.5, -6.2), stop_at("2", 36.5, -6.2)],
+                fake_ctan({**listed, "2/paradas/2": FeedError("CTAN is down")}),
+            )
+        self.assertEqual(resolved["2_2"], (self.CADIZ, "nearby"))
+        self.assertIn("CTAN is down", stderr.getvalue())
+
+    def test_an_exhausted_budget_skips_the_stop_requests_and_warns(self):
+        listed = {"2/paradas": {"paradas": [town_record("1", "1", "Cádiz", "Cádiz", "A")]}}
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            resolved = resolve_stop_towns(
+                2, [stop_at("1", 36.5, -6.2), stop_at("2", 36.5, -6.2)], fake_ctan(listed), budget_seconds=0
+            )
+        self.assertEqual(resolved["2_2"], (self.CADIZ, "nearby"))
+        self.assertIn("skipped 1 stop requests", stderr.getvalue())
+
+    def test_a_stop_without_coordinates_has_no_nearby_town(self):
+        resolved = self.resolve([Stop("2_2", "Stop 2", None, None)], {"2/paradas/2": None})
+        self.assertEqual(resolved["2_2"], (None, "none"))
+
+    def test_a_failed_list_stops_the_build(self):
+        with self.assertRaises(FeedError):
+            resolve_stop_towns(2, [stop_at("1", 36.5, -6.2)], fake_ctan({"2/paradas": FeedError("CTAN is down")}))
+        with self.assertRaises(FeedError):
+            resolve_stop_towns(2, [stop_at("1", 36.5, -6.2)], fake_ctan({"2/paradas": {"unexpected": []}}))
