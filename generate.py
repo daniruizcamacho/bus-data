@@ -5,8 +5,10 @@ import io
 import json
 import os
 import re
+import sys
 import zipfile
 from collections import defaultdict
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterator, NamedTuple, Optional
 
@@ -21,6 +23,11 @@ CITY_AGENCIES = {
     "cordoba": "CTMAC",
     "huelva": "CTHU",
 }
+
+HOLIDAY_CITIES = frozenset({"granada", "gibraltar", "almeria", "huelva", "cordoba"})
+HOLIDAYS_FILE = Path(__file__).with_name("holidays.json")
+HOLIDAYS_WARNING_DAYS = 60
+SUNDAY = 6
 
 SCHEMA_VERSION = 1
 COORDINATE_DECIMALS = 5
@@ -263,7 +270,31 @@ def encode_polyline(points: list[tuple[float, float]]) -> str:
     return "".join(encoded)
 
 
-def build_city(feed: Feed, city: str, agency_id: str) -> dict:
+def date_key(day: date) -> int:
+    return day.year * 10000 + day.month * 100 + day.day
+
+
+def date_of(key: int) -> date:
+    return date(key // 10000, key // 100 % 100, key % 100)
+
+
+def read_holidays(path: Path = HOLIDAYS_FILE) -> frozenset[int]:
+    try:
+        days = json.loads(path.read_text(encoding="utf-8"))["dates"]
+        holidays = frozenset(date_key(date.fromisoformat(day)) for day in days)
+    except (KeyError, TypeError, ValueError) as error:
+        raise FeedError(f"{path.name} is not a list of ISO dates under \"dates\": {error!r}") from error
+    if not holidays:
+        raise FeedError(f"{path.name} has no dates")
+    return holidays
+
+
+def holidays_run_out_by(holidays: frozenset[int], today: date) -> Optional[date]:
+    last = max(holidays)
+    return date_of(last) if last < date_key(today + timedelta(days=HOLIDAYS_WARNING_DAYS)) else None
+
+
+def build_city(feed: Feed, city: str, agency_id: str, holidays: frozenset[int] = frozenset()) -> dict:
     routes = sorted((route for route in feed.routes if route.agency_id == agency_id), key=lambda route: route.id)
     if not routes:
         raise FeedError(f"agency {agency_id} for {city} has no routes in the feed")
@@ -314,22 +345,31 @@ def build_city(feed: Feed, city: str, agency_id: str) -> dict:
         "stops": [
             [local_id(stop.id), stop.name, stop.lat, stop.lon] for stop in (feed.stops[stop_id] for stop_id in stop_ids)
         ],
-        "services": [service_row(feed, service_id) for service_id in service_ids],
+        "services": [service_row(feed, service_id, holidays) for service_id in service_ids],
         "patterns": [list(pattern[:3]) + [list(part) for part in pattern[3:]] for pattern in patterns],
         "trips": trip_rows,
         "shapes": shapes,
     }
 
 
-def service_row(feed: Feed, service_id: str) -> list:
+def service_row(feed: Feed, service_id: str, holidays: frozenset[int] = frozenset()) -> list:
     calendar = feed.calendars.get(service_id)
     exceptions = feed.exceptions.get(service_id, {})
+    added = {day for day, kind in exceptions.items() if kind == EXCEPTION_ADDED}
+    if calendar and calendar.weekdays[SUNDAY] == "1":
+        added |= {
+            holiday
+            for holiday in holidays
+            if calendar.start <= holiday <= calendar.end
+            and calendar.weekdays[date_of(holiday).weekday()] != "1"
+            and exceptions.get(holiday) != EXCEPTION_REMOVED
+        }
     return [
         calendar.weekdays if calendar else "0000000",
         calendar.start if calendar else None,
         calendar.end if calendar else None,
-        sorted(date for date, kind in exceptions.items() if kind == EXCEPTION_ADDED),
-        sorted(date for date, kind in exceptions.items() if kind == EXCEPTION_REMOVED),
+        sorted(added),
+        sorted(day for day, kind in exceptions.items() if kind == EXCEPTION_REMOVED),
     ]
 
 
@@ -343,9 +383,18 @@ def write_atomically(path: Path, content: bytes) -> None:
     os.replace(temporary, path)
 
 
-def generate(zip_path: Path, out_dir: Path, cities: dict[str, str] = CITY_AGENCIES) -> list[dict]:
+def generate(
+    zip_path: Path,
+    out_dir: Path,
+    cities: dict[str, str] = CITY_AGENCIES,
+    holidays: Optional[frozenset[int]] = None,
+) -> list[dict]:
     feed = read_feed(zip_path)
-    documents = {city: build_city(feed, city, agency_id) for city, agency_id in cities.items()}
+    holidays = read_holidays() if holidays is None else holidays
+    documents = {
+        city: build_city(feed, city, agency_id, holidays if city in HOLIDAY_CITIES else frozenset())
+        for city, agency_id in cities.items()
+    }
     out_dir.mkdir(parents=True, exist_ok=True)
     report = []
     for city, document in documents.items():
@@ -384,6 +433,9 @@ def main() -> None:
     parser.add_argument("out_dir", type=Path)
     args = parser.parse_args()
     print(format_report(generate(args.gtfs_zip, args.out_dir)))
+    last_holiday = holidays_run_out_by(read_holidays(), date.today())
+    if last_holiday:
+        print(f"warning: holidays.json ends on {last_holiday}, add the next year", file=sys.stderr)
 
 
 if __name__ == "__main__":

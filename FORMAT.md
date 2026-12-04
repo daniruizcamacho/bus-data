@@ -44,7 +44,7 @@ The `id` of a route or a stop is the GTFS id without the consortium prefix. GTFS
 
 - `weekdays` has 7 characters, Monday first. A `"1"` means that the service runs on that weekday, so `"1111100"` is Monday to Friday.
 - `startDate` and `endDate` are the first and the last date of the calendar, as `YYYYMMDD` numbers such as `20261208`.
-- `addedDates` and `removedDates` are the sorted `YYYYMMDD` dates from `calendar_dates.txt`.
+- `addedDates` and `removedDates` are the sorted `YYYYMMDD` dates from `calendar_dates.txt`. For Granada, Campo de Gibraltar, Almería, Córdoba, and Huelva, `addedDates` also holds the regional public holidays (see [Public holidays](#public-holidays)).
 - A service that exists only in `calendar_dates.txt` has `weekdays` `"0000000"`, and `null` for both `startDate` and `endDate`.
 
 To decide whether a service runs on a date, apply these rules in order:
@@ -81,7 +81,15 @@ Each entry is a [Google encoded polyline](https://developers.google.com/maps/doc
 
 A trip departs from position `i` of its pattern at `start + offsets[i]` minutes after the start of its service day, unless `i` is in `arrivalOnly`. For a service that runs on date D, minutes past 1440 fall on date D + 1. The departures on date D therefore include trips of the services that run on D - 1. `next_departures` in `reader.py` is the reference implementation. It reads the services of D - 1, D, and D + 1.
 
+## Public holidays
+
+A public holiday is a date that `addedDates` gives to a service that runs on Sundays, on a day when the service does not run by its `weekdays`. A service that does not run on Sundays does not run on a holiday.
+
+The CTAN feed marks the holidays of Cádiz, Sevilla, Málaga, and Jaén this way. It marks none, or only a few, for Granada, Campo de Gibraltar, Almería, Córdoba, and Huelva, although their timetables run the Sunday service on holidays. For those five areas the generator adds each date of `holidays.json` to every service that runs on Sundays, when the date falls inside the service period, the service does not already run that weekday, and the feed does not remove it from that service. `holidays.json` holds the national and regional holidays of the Junta de Andalucía calendar, after the moves to Monday. It has no local holidays. The generator prints a warning when the last date is less than 60 days away.
+
+`reader.py` does not apply the rule that a service without Sundays stays off on a holiday.
+
 ## Limits
 
 - GTFS counts service-day minutes from 12 hours before noon. On the two days a year when the clocks change, departures before 03:00 can be one hour off.
-- The files apply `calendar.txt` and `calendar_dates.txt` as the feed has them. CTAN marks only some public holidays in the feed, and the generator adds none.
+- The files apply `calendar.txt` and `calendar_dates.txt` as the feed has them, plus the holidays of `holidays.json` for the five areas listed in [Public holidays](#public-holidays). CTAN marks the public holidays of Cádiz, Sevilla, Málaga, and Jaén in the feed, and the generator adds none to those four.
