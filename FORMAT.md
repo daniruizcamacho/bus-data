@@ -12,6 +12,7 @@ This page describes version 1. The generator writes one file per city, named `<c
 | `timezone` | string | The agency time zone. Every city uses `Europe/Madrid`. |
 | `routes` | array | One row per line of the agency. |
 | `stops` | array | One row per stop that at least one trip serves. |
+| `towns` | array | One row per town (CTAN `nucleo`) that at least one stop belongs to. |
 | `services` | array | One row per service calendar. |
 | `patterns` | array | One row per distinct stop sequence and running time. |
 | `trips` | array | One row per trip. |
@@ -34,9 +35,19 @@ The `id` of a route or a stop is the GTFS id without the consortium prefix. GTFS
 
 ### `stops`
 
-`[id, name, lat, lon]`
+`[id, name, lat, lon, town]`
 
 - `lat` and `lon` are degrees rounded to 5 decimals, about 1 m. Both are `null` when the feed has no coordinates for the stop.
+- `town` is an index in `towns`, or `null` when no town is known for the stop (see [Towns](#towns)).
+
+### `towns`
+
+`[id, name, municipality, zone]`
+
+- `id` is the CTAN `idNucleo`, `name` is the `nucleo`, and `zone` is the `idZona`, for example `"A"`.
+- `municipality` is the CTAN `municipio` that the town belongs to. A town named after its municipality has the same text in both fields.
+- The text is as CTAN publishes it: some areas, such as Huelva, write it in capitals.
+- The rows are sorted by `id`, first by length and then as text.
 
 ### `services`
 
@@ -76,6 +87,19 @@ The rows are sorted by `pattern`, then by `start`.
 ### `shapes`
 
 Each entry is a [Google encoded polyline](https://developers.google.com/maps/documentation/utilities/polylinealgorithm) with 5 decimals of precision. The generator simplifies each GTFS shape with the Douglas-Peucker algorithm and a 5 m tolerance before it encodes the shape. Identical shapes appear once.
+
+## Towns
+
+The GTFS feed has no town for a stop, so the generator asks CTAN. It takes the town of each stop from the first source that answers.
+
+1. `/Consorcios/<id>/paradas`, the list of the stops that CTAN publishes. It leaves out 0 to 48 % of the stops that trips serve, depending on the area, often the stop on the opposite side of the street.
+2. `/Consorcios/<id>/paradas/<stopId>`, the detail of one stop. CTAN answers it for almost every stop that the list leaves out.
+3. The town of the nearest stop from source 1 within 300 m. The generator uses it when CTAN fails or does not know the stop.
+4. `null`, when no source gives a town.
+
+A town with no municipality, or with the placeholder zone `--`, does not count, and the stop goes to the next source. The generator stops without writing a file when the list of source 1 fails. It warns on stderr when a request of source 2 fails, and stops asking after 45 s for each area, so a slow CTAN API cannot hold back the nightly build.
+
+The files with towns keep `version` `1`. A reader that ignores the `towns` key and the fifth column of `stops` reads them as before. A reader of the `towns` rows must treat a file without `towns`, and a stop row with four columns, as a file where no town is known, because a cached file from before this change can still be in use.
 
 ## Departures cross midnight
 

@@ -6,11 +6,15 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
+import urllib.request
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterator, NamedTuple, Optional
+from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 CITY_AGENCIES = {
     "cadiz": "CMTBC",
@@ -23,6 +27,27 @@ CITY_AGENCIES = {
     "cordoba": "CTMAC",
     "huelva": "CTHU",
 }
+
+CITY_CONSORTIA = {
+    "cadiz": 2,
+    "seville": 1,
+    "granada": 3,
+    "malaga": 4,
+    "gibraltar": 5,
+    "almeria": 6,
+    "jaen": 7,
+    "cordoba": 8,
+    "huelva": 9,
+}
+
+CTAN_API = "https://api.ctan.es/v1/Consorcios"
+TOWN_REQUEST_ATTEMPTS = 3
+TOWN_REQUEST_TIMEOUT_SECONDS = 15
+TOWN_REQUEST_WORKERS = 8
+TOWN_DETAIL_BUDGET_SECONDS = 45
+NO_DATA_STATUSES = (400, 404)
+PLACEHOLDER_ZONE = "--"
+NEARBY_TOWN_METERS = 300
 
 HOLIDAY_CITIES = frozenset({"granada", "gibraltar", "almeria", "huelva", "cordoba"})
 HOLIDAYS_FILE = Path(__file__).with_name("holidays.json")
@@ -54,6 +79,25 @@ class Stop(NamedTuple):
     name: str
     lat: Optional[float]
     lon: Optional[float]
+
+
+class Town(NamedTuple):
+    id: str
+    name: str
+    municipality: str
+    zone: str
+
+
+class StopTown(NamedTuple):
+    town: Optional[Town]
+    source: str
+
+
+FetchJson = Callable[[str], Any]
+TownResolver = Callable[[str, list[Stop]], dict[str, StopTown]]
+
+LISTED, STOP_DETAIL, NEARBY, UNKNOWN = "listed", "stop", "nearby", "none"
+TOWN_SOURCES = (LISTED, STOP_DETAIL, NEARBY, UNKNOWN)
 
 
 class Route(NamedTuple):
@@ -226,6 +270,114 @@ def local_id(gtfs_id: str) -> str:
     return gtfs_id.split("_", 1)[-1]
 
 
+def fetch_ctan_json(url: str) -> Any:
+    failure: Exception = FeedError(url)
+    for attempt in range(TOWN_REQUEST_ATTEMPTS):
+        if attempt:
+            time.sleep(0.5 * 2 ** (attempt - 1))
+        try:
+            with urllib.request.urlopen(url, timeout=TOWN_REQUEST_TIMEOUT_SECONDS) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code in NO_DATA_STATUSES:
+                return None
+            failure = error
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            failure = error
+    raise FeedError(f"{url} failed after {TOWN_REQUEST_ATTEMPTS} attempts: {failure!r}")
+
+
+def parse_town(record: Any) -> Optional[Town]:
+    if not isinstance(record, dict):
+        return None
+    fields = [str(record.get(key) or "").strip() for key in ("idNucleo", "nucleo", "municipio", "idZona")]
+    town_id, name, municipality, zone = fields
+    if not (town_id and name and municipality) or zone in ("", PLACEHOLDER_ZONE):
+        return None
+    return Town(town_id, name, municipality, zone)
+
+
+def read_listed_towns(fetch: FetchJson, consortium: int) -> dict[str, Town]:
+    response = fetch(f"{CTAN_API}/{consortium}/paradas")
+    rows = response.get("paradas") if isinstance(response, dict) else None
+    if not isinstance(rows, list):
+        raise FeedError(f"/Consorcios/{consortium}/paradas has no paradas list")
+    listed = {}
+    for row in rows:
+        town = parse_town(row)
+        if town and isinstance(row, dict):
+            listed[str(row.get("idParada", "")).strip()] = town
+    return listed
+
+
+def read_stop_town(fetch: FetchJson, consortium: int, stop_id: str) -> Optional[Town]:
+    try:
+        return parse_town(fetch(f"{CTAN_API}/{consortium}/paradas/{stop_id}"))
+    except FeedError as error:
+        print(f"warning: {error}", file=sys.stderr)
+        return None
+
+
+def nearest_town(stop: Stop, located: list[tuple[Stop, Town]]) -> Optional[Town]:
+    if stop.lat is None or stop.lon is None:
+        return None
+    nearest, nearest_squared = None, NEARBY_TOWN_METERS * NEARBY_TOWN_METERS
+    for neighbor, town in located:
+        if neighbor.lat is None or neighbor.lon is None:
+            continue
+        north = (neighbor.lat - stop.lat) * METERS_PER_DEGREE_LAT
+        east = (neighbor.lon - stop.lon) * METERS_PER_DEGREE_LON_IN_ANDALUSIA
+        squared = north * north + east * east
+        if squared < nearest_squared:
+            nearest, nearest_squared = town, squared
+    return nearest
+
+
+def resolve_stop_towns(
+    consortium: int,
+    stops: list[Stop],
+    fetch: FetchJson = fetch_ctan_json,
+    budget_seconds: float = TOWN_DETAIL_BUDGET_SECONDS,
+) -> dict[str, StopTown]:
+    listed = read_listed_towns(fetch, consortium)
+    ids = {stop.id: local_id(stop.id) for stop in stops}
+    unlisted = [stop for stop in stops if ids[stop.id] not in listed]
+    deadline = time.monotonic() + budget_seconds
+    skipped = []
+
+    def read_detail(stop: Stop) -> Optional[Town]:
+        if time.monotonic() >= deadline:
+            skipped.append(stop.id)
+            return None
+        return read_stop_town(fetch, consortium, ids[stop.id])
+
+    with ThreadPoolExecutor(TOWN_REQUEST_WORKERS) as pool:
+        detailed = list(pool.map(read_detail, unlisted))
+    if skipped:
+        print(f"warning: consortium {consortium} used {budget_seconds} s, skipped {len(skipped)} stop requests", file=sys.stderr)
+    detail_of = {stop.id: town for stop, town in zip(unlisted, detailed)}
+    located = [(stop, listed[ids[stop.id]]) for stop in stops if ids[stop.id] in listed]
+    resolved = {}
+    for stop in stops:
+        if ids[stop.id] in listed:
+            resolved[stop.id] = StopTown(listed[ids[stop.id]], LISTED)
+        elif detail_of[stop.id]:
+            resolved[stop.id] = StopTown(detail_of[stop.id], STOP_DETAIL)
+        elif nearby := nearest_town(stop, located):
+            resolved[stop.id] = StopTown(nearby, NEARBY)
+        else:
+            resolved[stop.id] = StopTown(None, UNKNOWN)
+    return resolved
+
+
+def ctan_towns(city: str, stops: list[Stop]) -> dict[str, StopTown]:
+    return resolve_stop_towns(CITY_CONSORTIA[city], stops)
+
+
+def no_towns(city: str, stops: list[Stop]) -> dict[str, StopTown]:
+    return {stop.id: StopTown(None, UNKNOWN) for stop in stops}
+
+
 def simplify(points: list[tuple[float, float]], tolerance_meters: float) -> list[tuple[float, float]]:
     if len(points) < 3:
         return points
@@ -294,7 +446,13 @@ def holidays_run_out_by(holidays: frozenset[int], today: date) -> Optional[date]
     return date_of(last) if last < date_key(today + timedelta(days=HOLIDAYS_WARNING_DAYS)) else None
 
 
-def build_city(feed: Feed, city: str, agency_id: str, holidays: frozenset[int] = frozenset()) -> dict:
+def build_city(
+    feed: Feed,
+    city: str,
+    agency_id: str,
+    holidays: frozenset[int] = frozenset(),
+    resolve_towns: TownResolver = no_towns,
+) -> tuple[dict, dict[str, StopTown]]:
     routes = sorted((route for route in feed.routes if route.agency_id == agency_id), key=lambda route: route.id)
     if not routes:
         raise FeedError(f"agency {agency_id} for {city} has no routes in the feed")
@@ -302,6 +460,9 @@ def build_city(feed: Feed, city: str, agency_id: str, holidays: frozenset[int] =
     trips = [trip for trip in feed.trips if trip.route_id in route_index and len(feed.stop_times.get(trip.id, [])) >= 2]
 
     stop_ids = sorted({stop_time.stop_id for trip in trips for stop_time in feed.stop_times[trip.id]})
+    stop_towns = resolve_towns(city, [feed.stops[stop_id] for stop_id in stop_ids])
+    towns = sorted({stop_town.town for stop_town in stop_towns.values() if stop_town.town}, key=lambda town: (len(town.id), town.id))
+    town_index = {town.id: index for index, town in enumerate(towns)}
     service_ids = sorted({trip.service_id for trip in trips})
     encoded_shapes = {
         shape_id: encode_polyline(simplify(feed.shapes[shape_id], SHAPE_TOLERANCE_METERS))
@@ -336,20 +497,27 @@ def build_city(feed: Feed, city: str, agency_id: str, holidays: frozenset[int] =
         for start, service in sorted(departures_by_pattern[pattern])
     ]
 
-    return {
+    document = {
         "version": SCHEMA_VERSION,
         "city": city,
         "agency": agency_id,
         "timezone": feed.timezones[agency_id],
         "routes": [[local_id(route.id), route.short_name, route.long_name, route.color, route.text_color] for route in routes],
         "stops": [
-            [local_id(stop.id), stop.name, stop.lat, stop.lon] for stop in (feed.stops[stop_id] for stop_id in stop_ids)
+            [local_id(stop.id), stop.name, stop.lat, stop.lon, stop_town_index(stop_towns[stop.id], town_index)]
+            for stop in (feed.stops[stop_id] for stop_id in stop_ids)
         ],
+        "towns": [list(town) for town in towns],
         "services": [service_row(feed, service_id, holidays) for service_id in service_ids],
         "patterns": [list(pattern[:3]) + [list(part) for part in pattern[3:]] for pattern in patterns],
         "trips": trip_rows,
         "shapes": shapes,
     }
+    return document, stop_towns
+
+
+def stop_town_index(stop_town: StopTown, town_index: dict[str, int]) -> Optional[int]:
+    return town_index[stop_town.town.id] if stop_town.town else None
 
 
 def service_row(feed: Feed, service_id: str, holidays: frozenset[int] = frozenset()) -> list:
@@ -388,16 +556,17 @@ def generate(
     out_dir: Path,
     cities: dict[str, str] = CITY_AGENCIES,
     holidays: Optional[frozenset[int]] = None,
+    resolve_towns: TownResolver = no_towns,
 ) -> list[dict]:
     feed = read_feed(zip_path)
     holidays = read_holidays() if holidays is None else holidays
-    documents = {
-        city: build_city(feed, city, agency_id, holidays if city in HOLIDAY_CITIES else frozenset())
+    built = {
+        city: build_city(feed, city, agency_id, holidays if city in HOLIDAY_CITIES else frozenset(), resolve_towns)
         for city, agency_id in cities.items()
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     report = []
-    for city, document in documents.items():
+    for city, (document, stop_towns) in built.items():
         content = serialize(document)
         write_atomically(out_dir / f"{city}.json", content)
         report.append(
@@ -407,6 +576,7 @@ def generate(
                 "stops": len(document["stops"]),
                 "patterns": len(document["patterns"]),
                 "trips": len(document["trips"]),
+                "town_sources": Counter(stop_town.source for stop_town in stop_towns.values()),
                 "raw_bytes": len(content),
                 "gzip_bytes": len(gzip.compress(content, compresslevel=9, mtime=0)),
             }
@@ -424,6 +594,13 @@ def format_report(report: list[dict]) -> str:
             f"| {row['city']} | {row['routes']} | {row['stops']} | {row['patterns']} | {row['trips']} "
             f"| {row['raw_bytes'] / 1024:.1f} | {row['gzip_bytes'] / 1024:.1f} |"
         )
+    lines += [
+        "",
+        "| City | Town from list | Town from stop | Town from nearby stop | No town |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for row in report:
+        lines.append(f"| {row['city']} | " + " | ".join(str(row["town_sources"][source]) for source in TOWN_SOURCES) + " |")
     return "\n".join(lines)
 
 
@@ -432,7 +609,7 @@ def main() -> None:
     parser.add_argument("gtfs_zip", type=Path)
     parser.add_argument("out_dir", type=Path)
     args = parser.parse_args()
-    print(format_report(generate(args.gtfs_zip, args.out_dir)))
+    print(format_report(generate(args.gtfs_zip, args.out_dir, resolve_towns=ctan_towns)))
     last_holiday = holidays_run_out_by(read_holidays(), date.today())
     if last_holiday:
         print(f"warning: holidays.json ends on {last_holiday}, add the next year", file=sys.stderr)

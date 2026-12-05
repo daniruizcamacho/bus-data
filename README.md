@@ -34,11 +34,11 @@ Timetables, stops, line colors and route shapes for the public transport consort
 	python3 -I generate.py /tmp/gtfs.zip /tmp/bus-data
 	```
 
-The generator writes the nine files and prints a table with the size of each one. The same zip always gives byte-identical files. If the feed breaks an assumption, such as a missing agency or a malformed `stops.txt` line, the generator stops with an error and writes no file.
+The generator writes the nine files and prints two tables: the size of each file, and where the town of each stop came from. It asks the CTAN API for the towns, about 1,400 requests and one minute for the nine areas, so it needs network access. With the same zip and the same CTAN answers, it gives byte-identical files. If the feed breaks an assumption, such as a missing agency or a malformed `stops.txt` line, the generator stops with an error and writes no file.
 
 ## Print the next departures at a stop
 
-`reader.py` reads one city file and prints the next departures at a stop for a local date and time. The stop id is the CTAN `idParada`.
+`reader.py` reads one city file and prints the town of a stop, when it has one, then the next departures at the stop for a local date and time. The stop id is the CTAN `idParada`.
 
 ```sh
 python3 -I reader.py /tmp/bus-data/cadiz.json 232 2026-11-27T08:00

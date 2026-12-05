@@ -2,7 +2,7 @@ import argparse
 import json
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 MINUTES_PER_DAY = 24 * 60
 
@@ -11,6 +11,13 @@ class Departure(NamedTuple):
     at: datetime
     route: str
     destination: str
+
+
+class Town(NamedTuple):
+    id: str
+    name: str
+    municipality: str
+    zone: str
 
 
 def date_key(day: date) -> int:
@@ -52,6 +59,12 @@ def next_departures(data: dict, stop_id: str, now: datetime, limit: int = 5) -> 
     return sorted(departures)[:limit]
 
 
+def stop_town(data: dict, stop_id: str) -> Optional[Town]:
+    row = next(row for row in data["stops"] if row[0] == stop_id)
+    town_index = row[4] if len(row) > 4 else None
+    return None if town_index is None else Town(*data["towns"][town_index])
+
+
 def decode_polyline(encoded: str) -> list[tuple[float, float]]:
     values, value, shift = [], 0, 0
     for character in encoded:
@@ -76,6 +89,9 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=5)
     args = parser.parse_args()
     data = json.loads(args.city_json.read_bytes())
+    town = stop_town(data, args.stop_id)
+    if town:
+        print(f"{town.name}, {town.municipality}")
     for departure in next_departures(data, args.stop_id, args.now, args.limit):
         print(f"{departure.at:%Y-%m-%d %H:%M}  {departure.route:<8}  {departure.destination}")
 
