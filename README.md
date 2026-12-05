@@ -52,6 +52,8 @@ python3 -m unittest discover -s .
 
 The tests build a GTFS zip from the hand-written rows in `fixture/`.
 
+The CI workflow (`.github/workflows/ci.yml`) runs them on every pull request.
+
 ## Holidays
 
 `holidays.json` lists the public holidays of the Junta de Andalucía calendar (national and regional, no local ones). The generator adds them as Sunday service dates for Granada, Campo de Gibraltar, Almería, Córdoba, and Huelva, because the CTAN feed does not mark them there. Each autumn, add the next year from the decree that the Junta publishes in the BOJA, and keep the dates after the moves to Monday. The nightly log warns when the list ends within 60 days.
