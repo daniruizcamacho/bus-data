@@ -44,6 +44,16 @@ The generator writes the nine files and prints two tables: the size of each file
 python3 -I reader.py /tmp/bus-data/cadiz.json 232 2026-11-27T08:00
 ```
 
+## Timetable pages
+
+`pages.py` writes a static page for each line and each stop of the city files it gets, plus a page per city, a home page, `sitemap.xml`, and `robots.txt`. Search engines index them, and each page links to the line or stop in the app (`/open?city=…&line=…`) and to the Play listing with `utm_source=web`. The nightly build publishes the pages of Cádiz only, an experiment measured in Google Search Console (daniruizcamacho/bus#63).
+
+```sh
+python3 pages.py /tmp/site /tmp/bus-data/cadiz.json
+```
+
+A page shows the scheduled departures of each day type. The script takes the first date of each weekday in the next 28 days that is not a public holiday, and joins the weekdays with the same departures ("Lunes a jueves", "Viernes"). A trip after midnight counts on the next calendar day, as in the app. Names follow the app: prepositions in lower case, no trailing " V" on stop names, and the direction after the name when two stops of a town share it.
+
 ## Run the tests
 
 ```sh
