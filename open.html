@@ -81,8 +81,15 @@
     <p class="note">La app es gratis y está disponible para Android.</p>
   </main>
   <script>
+    const getApp = document.getElementById('get-app');
+    const link = new URLSearchParams(location.search);
+    const referrer = new URLSearchParams({ utm_source: 'share_link', utm_medium: 'link' });
+    for (const name of ['city', 'line', 'stop']) {
+      if (link.has(name)) referrer.set(name, link.get(name));
+    }
+    getApp.href = `https://play.google.com/store/apps/details?id=com.infoceanic.app&referrer=${encodeURIComponent(referrer.toString())}`;
     if (/android/i.test(navigator.userAgent)) {
-      const storeUrl = document.getElementById('get-app').href;
+      const storeUrl = getApp.href;
       const openApp = document.getElementById('open-app');
       openApp.href = `intent://open${location.search}#Intent;scheme=busandalucia;package=com.infoceanic.app;S.browser_fallback_url=${encodeURIComponent(storeUrl)};end`;
       openApp.hidden = false;
